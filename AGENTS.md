@@ -56,7 +56,7 @@ these rules:
 cli.py ──► Collector.sample()  (collector.py)
             ├─ adapters        dxgi.py (Windows; tcc.py adds NVIDIA TCC GPUs that DXGI omits) / linux.enumerate_adapters / macos.enumerate_adapters
             ├─ counters        pdh.py GpuCounters (Windows PDH) / tcc.py TccCounters (NVML, TCC GPUs on Windows) /
-            │                  linux.py LinuxCounters (NVML, + drm.py for amdgpu and Intel) /
+            │                  linux.py LinuxCounters (NVML, + drm.py for amdgpu, Intel, Mali) /
             │                  macos.py MacCounters (IOKit Metal clients + footprint poller: dirty and swapped graphics bytes)
             ├─ device metrics  nvml.py; drm.py read_device (AMD and Intel, Linux) (macOS: MacCounters.device from IOKit)
             ├─ WSL host        wslhost.py: HostStream (powershell PDH via interop), ContextTracker
@@ -160,5 +160,5 @@ the maintainer. So was an NVIDIA P102-100 in TCC mode on Windows (detection, tel
 VRAM matching `nvidia-smi`), and Windows 10 22H2 with an RTX 2080 SUPER (WDDM; a fixed 1 GiB D3D12
 allocation moved the adapter counter, `nvidia-smi`, and its own process row by that amount).
 Not yet validated on hardware: systems with two discrete GPUs, multi-GPU on Windows, Intel `xe` and Arc cards
-without resizable BAR, and GPU-backed WinML on Copilot+ PCs. Planned work is listed under **Next** in the
+without resizable BAR, ARM Mali on `panfrost`/`panthor` (synthetic fixtures only), and GPU-backed WinML on Copilot+ PCs. Planned work is listed under **Next** in the
 README.
