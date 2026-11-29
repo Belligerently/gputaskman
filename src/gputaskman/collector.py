@@ -272,6 +272,8 @@ class Collector:
             else:
                 self.counters = GpuCounters()
                 resources.callback(self.counters.close)
+                if BACKEND == "metal":
+                    self.counters.select_adapter(self.adapter, len(self.adapters) > 1)
                 self.nvml = Nvml()
                 resources.callback(self.nvml.close)
             self.amdsmi = AmdSmi(self.adapter, self.adapters)
@@ -409,7 +411,8 @@ class Collector:
         else:
             nvs = self.nvml.sample() if self.nvml.ok else []
             nv = select_nv_device(self.adapter, nvs, self.gpu_index, self.adapters)
-        total = (nv.mem_total if nv else 0) or (self.adapter.dedicated_vram if self.adapter else 0)
+        total = (((nv.mem_total or 0) if nv else 0) if BACKEND == "metal" else
+                 (nv.mem_total if nv else 0) or (self.adapter.dedicated_vram if self.adapter else 0))
 
         used = int(a.dedicated) if a and a.dedicated is not None else (
             int(nv.mem_used) if BACKEND != "wddm" and nv and nv.mem_used is not None else None)
@@ -431,14 +434,17 @@ class Collector:
         if BACKEND == "wddm" and (missing_dedicated or
                                   (isinstance(fallbacks, set) and "dedicated" in fallbacks)):
             snap.process_memory_available = False
-        if BACKEND == "metal" and self.counters.hidden_unmeasured:
-            snap.process_memory_available = False
-            snap.counter_status = "Attributed GPU memory is unknown: some idle Metal clients have unmeasured memory."
-
+        if BACKEND == "metal":
+            notes = [self.counters.status]
+            snap.process_memory_available = self.counters.process_memory_available
+            if self.counters.hidden_unmeasured:
+                snap.process_memory_available = False
+                notes.append("Attributed GPU memory is unknown: some idle Metal clients have unmeasured memory.")
+            if not self.counters.process_available:
+                snap.process_memory_available = False
+                notes.append("Metal client query failed; per-process GPU readings are unavailable.")
+            snap.counter_status = " ".join(filter(None, notes))
         snap.host_status = self.host_status
-        if BACKEND == "metal" and not self.counters.process_available:
-            snap.process_memory_available = False
-            snap.counter_status = "Metal client query failed; per-process GPU readings are unavailable."
         if BACKEND == "wsl" and (not self.adapter or self.adapter.vendor_id == VENDOR_AMD):
             snap.counter_status = " ".join(dict.fromkeys(filter(None, (amdsmi_status(), self.amdsmi.status))))
             if self.adapter is None:
