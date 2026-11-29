@@ -148,9 +148,10 @@ class Snapshot:
 
     @property
     def attributed(self) -> int | None:
-        if not self.process_memory_available or self.counter_adapter_matched is False or any(
-                ("dedicated" not in p.gpu.available or (self.backend == "nvml" and not p.gpu.attributed))
-                for p in self.procs if not p.gpu.inferred_by):
+        if ((self.backend == "wsl" and not self.host_data) or not self.process_memory_available
+                or self.counter_adapter_matched is False or any(
+                    ("dedicated" not in p.gpu.available or (self.backend == "nvml" and not p.gpu.attributed))
+                    for p in self.procs if not p.gpu.inferred_by)):
             return None
         total = int(sum(p.gpu.dedicated for p in self.procs if p.gpu.attributed))
         if self.backend == "wsl" and self.host_data and self.vram_total and total > self.vram_total:
@@ -511,6 +512,9 @@ class Collector:
                                       ProcDetail(pid, "(unresolved host PID)"), host=True, origin="nvml"))
         if self.host is not None:  # current inferred sizes drive both scan priority and the LLM breakdown
             self._add_host_rows(snap)
+        if snap.backend == "wsl" and snap.host_data and not snap.process_memory_available:
+            snap.counter_status = " ".join(filter(None, (
+                snap.counter_status, "Windows host process memory is unavailable; attributed VRAM is unknown.")))
         if any(row.gpu.engine_reason == ENGINE_UNAVAILABLE_REASON for row in snap.procs):
             snap.counter_status = " ".join(filter(None, (
                 snap.counter_status,
@@ -627,6 +631,8 @@ class Collector:
         if a is not None:
             snap.shared_used = int(a.shared) if a.shared is not None else None
         procs = hs.procs.get(luid, {})
+        if not any("dedicated" in g.available for g in procs.values()):
+            snap.process_memory_available = False
         vm_workers = [pid for pid in procs if hs.names.get(pid, "").lower() == "vmwp"]
         host_rows: list[ProcRow] = []
         for pid, g in procs.items():
