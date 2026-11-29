@@ -24,8 +24,9 @@ from .host import HostSample, HostSampler
 from .llm import LOG_HISTORY_LABEL, gb, log_buffer_text, redact_cmdline, server_gauge_text, vllm_rate_text
 from .nvml import NvDevice, format_metric
 from .recovery import LiveCollectors
-from .report import (DRM_RESIDENT_NOTE, METAL_NOTE, WDDM_DEVICE_NOTE, WSL_EMPTY, drm_note, has_engine_counters, has_shared_counters, has_wddm_counters,
-                     inferred_note, intel_memory_note, vram_label, vram_total_label, wddm_fallback_note, wsl_note)
+from .report import (DRM_RESIDENT_NOTE, WDDM_DEVICE_NOTE, WSL_EMPTY, drm_note, has_engine_counters, has_shared_counters, has_wddm_counters,
+                     inferred_note, intel_memory_note, macos_memory_label, macos_note, vram_label, vram_total_label,
+                     wddm_fallback_note, wsl_note)
 
 KIND_STYLE = {
     "LLM": "bold magenta", "decision": "bold orchid", "decision?": "orchid",
@@ -562,7 +563,8 @@ class GpuTaskManager(App):
         if self.monitoring:
             head = Text(name, style="bold")
         elif s.backend == "metal":
-            head = Text.assemble((name, "bold"), f"   {s.driver}  ", ("Metal", "bold yellow"), "  unified memory")
+            head = Text.assemble((name, "bold"), f"   {s.driver}  ", ("Metal", "bold yellow"),
+                                 f"  {macos_memory_label(s)}")
         else:
             info = (f"   driver {s.driver}" if s.driver else "") + (f"  CUDA {s.cuda}" if s.cuda else "")
             head = Text.assemble((name, "bold"), info + "  ",
@@ -582,7 +584,7 @@ class GpuTaskManager(App):
         other = max(s.vram_used - attributed * scale, 0) if s.vram_used is not None else 0
         parts.append((other, "grey35"))
         width = max(min(self.size.width - 40, 90), 20)
-        vram = Text("GPU mem " if s.backend == "metal" else "VRAM ")
+        vram = Text("VRAM " if s.backend != "metal" or macos_memory_label(s) == "VRAM" else "GPU mem ")
         vram.append_text(stacked_bar(parts, s.vram_total, width))
         used_label = gb(s.vram_used) if s.vram_used is not None else "N/A"
         vram.append(f" {used_label} / {vram_total_label(s)}", style="bold")
@@ -608,7 +610,7 @@ class GpuTaskManager(App):
         if s.backend == "wsl":
             legend.append("\n     " + wsl_note(s), style="grey62")
         if s.backend == "metal":
-            legend.append("\n     " + METAL_NOTE, style="grey62")
+            legend.append("\n     " + macos_note(s), style="grey62")
         if intel_memory_note(s):
             legend.append("\n     " + intel_memory_note(s), style="grey62")
         if s.counter_status:
@@ -869,8 +871,10 @@ class GpuTaskManager(App):
             elif s.backend == "drm":
                 out.append(Text(drm_note(r.gpu), style="grey62"))
             elif s.backend == "metal":
-                out.append(Text("GPU memory n/a: footprint can't read other users' processes without root "
-                                "(or hasn't measured this one yet). GPU% comes from Metal's per-process GPU time. "
+                reason = ("per-process GPU memory isn't measured for this adapter." if
+                          not s.adapter or s.adapter.vendor_id not in (0x106B, 0x8086) else
+                          "footprint can't read other users' processes without root or hasn't measured this one yet.")
+                out.append(Text(f"GPU memory n/a: {reason} GPU% comes from IOKit per-process GPU time. "
                                 "Compressed graphics memory is n/a for the same reason.",
                                 style="grey62"))
         if s.backend == "metal" and r.gpu.attributed:
