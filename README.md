@@ -176,6 +176,13 @@ Ascend container and PID-namespace behavior is not validated.
 | WSL VM total, Windows apps | — | Windows host counters | — |
 | Runtimes, model files, LLM breakdown | `/proc/<pid>/maps`, command line | Same | Same |
 
+On NVIDIA, device VRAM uses NVML's v2 memory reading when available, consistent with the device telemetry
+reading. If v2 is unavailable, the legacy reading is used and reported as such; it may include
+driver-reserved memory, and `device.mem_reserved` is `null` because the legacy API does not provide it.
+The TUI's free memory is NVML's own free reading (`device.mem_free` in JSON),
+not total minus used; it is omitted when unavailable. Windows WDDM uses a different adapter counter,
+so its value need not match NVML.
+
 **Native Linux** reads per-process memory from NVML's running compute and graphics process lists
 and per-process SM, encoder, and decoder load from NVML utilization samples. Linux has no
 equivalent of WDDM's shared-memory or commit counters, so Spill and Paged stay blank rather than
@@ -400,13 +407,17 @@ through the same PDH array API as the Windows backend and streams them back once
   Windows and Linux PIDs are separate namespaces, so the prefix keeps them apart.
 - **Linux rows** get a size by matching `vmwp.exe`'s GPU contexts to Linux processes (below).
 
+One-shot `--once` / `--json` waits up to 15 s for a host adapter memory reading. When host data is
+incomplete or unmatched, `attributed` is `null`, not zero, and `host_status` / `counter_status` explain why.
+
 Each host counter is tracked separately: missing readings are `null` in JSON and `n/a` or blank on
 screen, not measured zeros. Engine load can still be available when memory is unknown. Paged is an
 estimate shown only when Local Usage, Non Local Usage, and Total Committed were all observed.
 
 The first host sample takes about 2.5 s; the TUI shows `starting` until then, and `--once` waits
 for it. The host adapter is paired with the NVML or AMD SMI device by memory usage, because WSL's adapter
-LUIDs differ from the host's. An ambiguous pairing shows `unmatched` instead of guessing. With other
+LUIDs differ from the host's. An ambiguous pairing, or a zero or unavailable device memory reading
+that cannot establish a match, shows `unmatched` instead of guessing. With other
 Hyper-V VMs or Windows Sandbox running, the row is labeled `VM worker` because it cannot be tied
 to WSL alone. `--no-host` turns the host stream off; without interop you get device-wide numbers
 and a list of the Linux processes that hold `/dev/dxg`, with VRAM shown as `n/a`. On AMD GPUs in WSL,

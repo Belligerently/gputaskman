@@ -19,6 +19,7 @@ from textual.worker import get_current_worker
 
 from . import __version__
 from .collector import BACKEND, Collector, ProcRow, Snapshot, enumerate_adapters, ordered_adapters
+from .dxgi import VENDOR_NVIDIA
 from .host import HostSample, HostSampler
 from .llm import LOG_HISTORY_LABEL, gb, log_buffer_text, redact_cmdline, server_gauge_text, vllm_rate_text
 from .nvml import NvDevice, format_metric
@@ -588,7 +589,13 @@ class GpuTaskManager(App):
             legend.append("■ ", style="grey35")
             legend.append(f"unattributed {gb(other)}  ")
         if s.vram_used is not None and s.vram_total and s.shared_is_spill and not intel_memory_note(s):
-            legend.append(f"free {gb(max(s.vram_total - s.vram_used, 0))}", style="grey62")
+            nvml_memory = (s.backend == "nvml" or
+                           (s.backend == "wsl" and ((s.adapter and s.adapter.vendor_id == VENDOR_NVIDIA) or
+                                                    (nv and nv.source == "NVML"))))
+            free = nv.mem_free if nvml_memory and nv and nv.source == "NVML" else (
+                None if nvml_memory else max(s.vram_total - s.vram_used, 0))
+            if free is not None:
+                legend.append(f"free {gb(free)}", style="grey62")
         if s.shared_used is not None and s.shared_used > 64 << 20:
             legend.append(f"   shared(RAM) {gb(s.shared_used)}", style="yellow")
         if scale < 1.0:

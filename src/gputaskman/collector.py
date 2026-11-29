@@ -148,9 +148,10 @@ class Snapshot:
 
     @property
     def attributed(self) -> int | None:
-        if not self.process_memory_available or self.counter_adapter_matched is False or any(
-                ("dedicated" not in p.gpu.available or (self.backend == "nvml" and not p.gpu.attributed))
-                for p in self.procs if not p.gpu.inferred_by):
+        if ((self.backend == "wsl" and not self.host_data) or not self.process_memory_available
+                or self.counter_adapter_matched is False or any(
+                    ("dedicated" not in p.gpu.available or (self.backend == "nvml" and not p.gpu.attributed))
+                    for p in self.procs if not p.gpu.inferred_by)):
             return None
         total = int(sum(p.gpu.dedicated for p in self.procs if p.gpu.attributed))
         if self.backend == "wsl" and self.host_data and self.vram_total and total > self.vram_total:
@@ -494,6 +495,11 @@ class Collector:
             if process_status:
                 snap.process_memory_available = False
                 snap.counter_status = process_status
+        legacy_memory = getattr(self.counters, "legacy_memory_keys", set())
+        if self.backend in ("nvml", "wsl") and isinstance(legacy_memory, set) and luid in legacy_memory:
+            snap.counter_status = " ".join(filter(None, (
+                snap.counter_status, "NVML legacy device memory reading may include driver-reserved memory.",
+            )))
         live = [(pid, g) for pid, g in procs.items() if _is_live(g) or pid in integrated_local_pids]
         live.sort(key=lambda x: -(x[1].shown_vram or x[1].wddm_dedicated_usage or 0))
         for pid, g in live:
@@ -506,6 +512,9 @@ class Collector:
                                       ProcDetail(pid, "(unresolved host PID)"), host=True, origin="nvml"))
         if self.host is not None:  # current inferred sizes drive both scan priority and the LLM breakdown
             self._add_host_rows(snap)
+        if snap.backend == "wsl" and snap.host_data and not snap.process_memory_available:
+            snap.counter_status = " ".join(filter(None, (
+                snap.counter_status, "Windows host process memory is unavailable; attributed VRAM is unknown.")))
         if any(row.gpu.engine_reason == ENGINE_UNAVAILABLE_REASON for row in snap.procs):
             snap.counter_status = " ".join(filter(None, (
                 snap.counter_status,
@@ -607,9 +616,13 @@ class Collector:
         # re-matching every refresh fails whenever memory moves fast (a model loading) and the rows flicker.
         luid = self._host_luid if self._host_luid in hs.adapters else match_adapter(hs, snap.vram_used)
         if luid is None:
+            if snap.vram_used is None or snap.vram_used == 0:
+                snap.host_status = "unmatched (device memory is zero or unavailable; cannot match Windows adapter)"
+                return
             # Memory can swing by GBs between the two readings while a workload loads: retry for a while.
             early = time.time() - self._host_restarted < 20
-            snap.host_status = "starting" if early else "unmatched (no Windows adapter matches this GPU's usage)"
+            snap.host_status = ("starting (no Windows adapter matches this GPU's usage; retrying)" if early else
+                                "unmatched (no Windows adapter matches this GPU's usage)")
             return
         self._host_luid = luid
         age = time.time() - hs.taken
@@ -618,6 +631,8 @@ class Collector:
         if a is not None:
             snap.shared_used = int(a.shared) if a.shared is not None else None
         procs = hs.procs.get(luid, {})
+        if not any("dedicated" in g.available for g in procs.values()):
+            snap.process_memory_available = False
         vm_workers = [pid for pid in procs if hs.names.get(pid, "").lower() == "vmwp"]
         host_rows: list[ProcRow] = []
         for pid, g in procs.items():
