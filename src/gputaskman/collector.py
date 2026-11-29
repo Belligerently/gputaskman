@@ -494,6 +494,11 @@ class Collector:
             if process_status:
                 snap.process_memory_available = False
                 snap.counter_status = process_status
+        legacy_memory = getattr(self.counters, "legacy_memory_keys", set())
+        if self.backend in ("nvml", "wsl") and isinstance(legacy_memory, set) and luid in legacy_memory:
+            snap.counter_status = " ".join(filter(None, (
+                snap.counter_status, "NVML legacy device memory reading may include driver-reserved memory.",
+            )))
         live = [(pid, g) for pid, g in procs.items() if _is_live(g) or pid in integrated_local_pids]
         live.sort(key=lambda x: -(x[1].shown_vram or x[1].wddm_dedicated_usage or 0))
         for pid, g in live:

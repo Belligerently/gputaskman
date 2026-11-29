@@ -176,6 +176,10 @@ Ascend container and PID-namespace behavior is not validated.
 | WSL VM total, Windows apps | — | Windows host counters | — |
 | Runtimes, model files, LLM breakdown | `/proc/<pid>/maps`, command line | Same | Same |
 
+On NVIDIA, device VRAM uses NVML's v2 memory reading when available, consistent with the device telemetry
+reading. If v2 is unavailable, the legacy reading is used and reported as such; it may include
+driver-reserved memory. Windows WDDM uses a different adapter counter, so its value need not match NVML.
+
 **Native Linux** reads per-process memory from NVML's running compute and graphics process lists
 and per-process SM, encoder, and decoder load from NVML utilization samples. Linux has no
 equivalent of WDDM's shared-memory or commit counters, so Spill and Paged stay blank rather than

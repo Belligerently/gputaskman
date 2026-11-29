@@ -38,6 +38,8 @@ NOT_AVAILABLE = (1 << 64) - 1  # NVML_VALUE_NOT_AVAILABLE as an unsigned long lo
 class FakeNvml:
     """Just enough of pynvml for LinuxCounters: one GPU, scripted process lists and utilization samples."""
 
+    nvmlMemory_v2 = object()
+
     def __init__(self, compute=(), graphics=(), samples=(), used=4 * GiB):
         self.compute, self.graphics, self.samples, self.used = list(compute), list(graphics), list(samples), used
         self.util_calls = []
@@ -60,7 +62,7 @@ class FakeNvml:
     def nvmlDeviceGetName(self, h):
         return "NVIDIA GeForce RTX 3090 Ti"
 
-    def nvmlDeviceGetMemoryInfo(self, h):
+    def nvmlDeviceGetMemoryInfo(self, h, version=None):
         return SimpleNamespace(total=24 * GiB, used=self.used)
 
     def nvmlDeviceGetComputeRunningProcesses(self, h):
@@ -140,13 +142,13 @@ class LinuxCountersTests(unittest.TestCase):
         with patch.object(linux, "N", fake), patch.object(linux, "is_wsl", return_value=wsl):
             return linux.LinuxCounters()
 
-    def collect(self, fake):
+    def collect(self, fake, *, wsl=False, telemetry=True):
         collector = Collector.__new__(Collector)
         collector.adapter = Adapter(KEY, "NVIDIA GeForce RTX 3090 Ti", 0x10DE, 24 * GiB, 0, False)
         collector.adapters = [collector.adapter]
         collector.gpu_index, collector.scan_budget, collector.host, collector.host_status = 0, None, None, ""
-        collector.counters = self.counters(fake, wsl=False)
-        collector.nvml = Mock(ok=True, driver="", cuda_version="")
+        collector.counters = self.counters(fake, wsl=wsl)
+        collector.nvml = Mock(ok=telemetry, driver="", cuda_version="")
         collector.nvml.sample.return_value = [
             NvDevice(index=0, pci_bus="00000000:01:00.0", mem_total=24 * GiB, mem_used=fake.used)
         ]
@@ -155,10 +157,55 @@ class LinuxCountersTests(unittest.TestCase):
         collector.inspector.get.side_effect = lambda pid: ProcDetail(pid, "gpu-client")
         collector.inspector.needs_scan.return_value = False
         collector.prober = Mock()
-        with patch.object(linux, "N", fake), \
-                patch("gputaskman.collector.BACKEND", "nvml"), \
+        with patch.object(linux, "N", fake), patch.object(linux, "dxg_pids", return_value=set()), \
+                patch("gputaskman.collector.BACKEND", "wsl" if wsl else "nvml"), \
                 patch("gputaskman.collector.sys.platform", "linux"):
             return collector.sample()
+
+    def test_device_memory_uses_v2_for_native_linux_and_wsl(self):
+        used, reserved = 250945536, 242221056
+        fake = FakeNvml(used=used)
+        fake.nvmlMemory_v2 = object()
+        fake.nvmlDeviceGetMemoryInfo = Mock(side_effect=lambda h, version=None: SimpleNamespace(
+            total=24 * GiB, used=used if version is not None else used + reserved, reserved=reserved))
+        for wsl in (False, True):
+            with self.subTest(wsl=wsl):
+                data = to_dict(self.collect(fake, wsl=wsl))
+                self.assertEqual(data["vram_used"], used)
+                self.assertEqual(data["device"]["mem_used"], used)
+                self.assertIsNone(data["counter_status"])
+                self.assertEqual(fake.nvmlDeviceGetMemoryInfo.call_args.args, ("h0", fake.nvmlMemory_v2))
+
+    def test_legacy_device_memory_is_reported_and_failure_is_unknown(self):
+        fake = FakeNvml(used=493166592)
+        fake.nvmlMemory_v2 = object()
+        fake.nvmlDeviceGetMemoryInfo = Mock(side_effect=[
+            RuntimeError("v2 unavailable"), SimpleNamespace(used=fake.used),
+        ])
+        data = to_dict(self.collect(fake, wsl=True))
+        self.assertEqual(data["vram_used"], fake.used)
+        self.assertIn("legacy", data["counter_status"])
+        self.assertIn("reserved", data["counter_status"])
+
+        fake.nvmlDeviceGetMemoryInfo = Mock(side_effect=RuntimeError("memory unavailable"))
+        data = to_dict(self.collect(fake, wsl=True, telemetry=False))
+        self.assertIsNone(data["vram_used"])
+        self.assertIsNone(data["counter_status"])
+
+    def test_legacy_memory_fallback_clears_after_v2_recovers(self):
+        fake = FakeNvml()
+        fake.nvmlDeviceGetMemoryInfo = Mock(side_effect=[
+            RuntimeError("v2 unavailable"), SimpleNamespace(used=5 * GiB),
+            SimpleNamespace(used=4 * GiB),
+        ])
+        counters = self.counters(fake, wsl=True)
+        with patch.object(linux, "N", fake), patch.object(linux, "dxg_pids", return_value=set()):
+            _, legacy = counters.sample()
+            self.assertEqual(legacy[KEY].dedicated, 5 * GiB)
+            self.assertIn(KEY, counters.legacy_memory_keys)
+            _, current = counters.sample()
+            self.assertEqual(current[KEY].dedicated, 4 * GiB)
+            self.assertNotIn(KEY, counters.legacy_memory_keys)
 
     def test_native_linux_attributes_vram_and_engines_per_pid(self):
         fake = FakeNvml(compute=[proc(100, 3 * GiB), proc(200, 1 * GiB)],
