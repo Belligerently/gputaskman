@@ -400,6 +400,9 @@ through the same PDH array API as the Windows backend and streams them back once
   Windows and Linux PIDs are separate namespaces, so the prefix keeps them apart.
 - **Linux rows** get a size by matching `vmwp.exe`'s GPU contexts to Linux processes (below).
 
+One-shot `--once` / `--json` waits up to 15 s for a host adapter memory reading. When host data is
+incomplete or unmatched, `attributed` is `null`, not zero, and `host_status` / `counter_status` explain why.
+
 Each host counter is tracked separately: missing readings are `null` in JSON and `n/a` or blank on
 screen, not measured zeros. Engine load can still be available when memory is unknown. Paged is an
 estimate shown only when Local Usage, Non Local Usage, and Total Committed were all observed.
