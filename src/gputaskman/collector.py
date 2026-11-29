@@ -612,9 +612,13 @@ class Collector:
         # re-matching every refresh fails whenever memory moves fast (a model loading) and the rows flicker.
         luid = self._host_luid if self._host_luid in hs.adapters else match_adapter(hs, snap.vram_used)
         if luid is None:
+            if snap.vram_used is None or snap.vram_used == 0:
+                snap.host_status = "unmatched (device memory is zero or unavailable; cannot match Windows adapter)"
+                return
             # Memory can swing by GBs between the two readings while a workload loads: retry for a while.
             early = time.time() - self._host_restarted < 20
-            snap.host_status = "starting" if early else "unmatched (no Windows adapter matches this GPU's usage)"
+            snap.host_status = ("starting (no Windows adapter matches this GPU's usage; retrying)" if early else
+                                "unmatched (no Windows adapter matches this GPU's usage)")
             return
         self._host_luid = luid
         age = time.time() - hs.taken

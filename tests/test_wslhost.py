@@ -643,13 +643,25 @@ class HostRowTests(unittest.TestCase):
         snap = self.snap(used=12 * GiB)
         c = self.collector(FakeStream(parse_line(SAMPLE, now=time.time())))
         c._add_host_rows(snap)
-        self.assertEqual(snap.host_status, "starting")  # retried for a while first
+        self.assertEqual(snap.host_status, "starting (no Windows adapter matches this GPU's usage; retrying)")
         c._host_restarted -= 60
         snap = self.snap(used=12 * GiB)
         c._add_host_rows(snap)
         self.assertTrue(snap.host_status.startswith("unmatched"))
         self.assertEqual(len(snap.procs), 1)
         self.assertIn("unmatched", to_text(snap))
+
+    def test_zero_or_unknown_device_usage_does_not_match_host_adapter(self):
+        c = self.collector(FakeStream(parse_line(SAMPLE, now=time.time())))
+        for used in (0, None):
+            with self.subTest(used=used):
+                snap = self.snap()
+                snap.vram_used = used
+                c._add_host_rows(snap)
+                self.assertIn("zero or unavailable", snap.host_status)
+                self.assertTrue(snap.host_status.startswith("unmatched"))
+                self.assertEqual(len(snap.procs), 1)
+                self.assertEqual(to_dict(snap)["host_status"], snap.host_status)
 
     def test_adapter_match_is_kept_while_memory_moves(self):
         c = self.collector(FakeStream(parse_line(SAMPLE, now=time.time())))

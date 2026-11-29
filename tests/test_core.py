@@ -885,6 +885,30 @@ class MemoryTests(unittest.TestCase):
         output = io.StringIO()
         Console(file=output, width=120).print(GpuTaskManager().render_device(s))
         self.assertIn("N/A", output.getvalue())
+
+    def test_nvml_free_memory_is_reported_not_derived_from_used(self):
+        s = snapshot()
+        s.adapter = Adapter(1, "NVIDIA", 0x10DE, 16 * GiB, 0, False)
+        s.nv = NvDevice(index=0, mem_free=5 * GiB, mem_reserved=GiB)
+        for backend in ("nvml", "wsl"):
+            s.backend = backend
+            with self.subTest(backend=backend):
+                lines = "\n".join(line.plain for line in GpuTaskManager().render_device(s).renderables)
+                self.assertIn("free 5.00 GB", lines)
+                self.assertNotIn("free 6.00 GB", lines)
+                self.assertEqual(to_dict(s)["device"]["mem_free"], 5 * GiB)
+
+        s.nv.mem_free = 0
+        lines = "\n".join(line.plain for line in GpuTaskManager().render_device(s).renderables)
+        self.assertIn("free 0 MB", lines)
+        s.nv.mem_free = None
+        lines = "\n".join(line.plain for line in GpuTaskManager().render_device(s).renderables)
+        self.assertNotIn("free ", lines)
+        self.assertIsNone(to_dict(s)["device"]["mem_free"])
+        s.nv = None
+        lines = "\n".join(line.plain for line in GpuTaskManager().render_device(s).renderables)
+        self.assertNotIn("free ", lines)
+
     def test_best_vram_keeps_measured_and_inferred_zero_distinct_from_unknown(self):
         gpu = ProcGpu(dedicated=0, inferred=8 * GiB)
         self.assertEqual(gpu.shown_vram, 0)
@@ -1076,7 +1100,7 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(to_dict(s)["device"]["video_clock"], 656)
 
     def test_video_clock_is_optional_nvml_metric(self):
-        memory = SimpleNamespace(total=16 * GiB, used=GiB, reserved=0)
+        memory = SimpleNamespace(total=16 * GiB, used=GiB, reserved=2 * GiB, free=13 * GiB)
         clock_calls = []
 
         def clock_info(_handle, clock):
@@ -1118,6 +1142,7 @@ class MemoryTests(unittest.TestCase):
         with patch("gputaskman.nvml.N", api):
             nvml = Nvml()
             device = nvml.sample()[0]
+            self.assertEqual(device.mem_free, 13 * GiB)
             nvml.close()
         self.assertEqual(device.video_clock, 656)
         self.assertIn(api.NVML_CLOCK_VIDEO, clock_calls)

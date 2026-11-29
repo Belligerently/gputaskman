@@ -178,7 +178,9 @@ Ascend container and PID-namespace behavior is not validated.
 
 On NVIDIA, device VRAM uses NVML's v2 memory reading when available, consistent with the device telemetry
 reading. If v2 is unavailable, the legacy reading is used and reported as such; it may include
-driver-reserved memory. Windows WDDM uses a different adapter counter, so its value need not match NVML.
+driver-reserved memory. The TUI's free memory is NVML's own free reading (`device.mem_free` in JSON),
+not total minus used; it is omitted when unavailable. Windows WDDM uses a different adapter counter,
+so its value need not match NVML.
 
 **Native Linux** reads per-process memory from NVML's running compute and graphics process lists
 and per-process SM, encoder, and decoder load from NVML utilization samples. Linux has no
@@ -410,7 +412,8 @@ estimate shown only when Local Usage, Non Local Usage, and Total Committed were 
 
 The first host sample takes about 2.5 s; the TUI shows `starting` until then, and `--once` waits
 for it. The host adapter is paired with the NVML or AMD SMI device by memory usage, because WSL's adapter
-LUIDs differ from the host's. An ambiguous pairing shows `unmatched` instead of guessing. With other
+LUIDs differ from the host's. An ambiguous pairing, or a zero or unavailable device memory reading
+that cannot establish a match, shows `unmatched` instead of guessing. With other
 Hyper-V VMs or Windows Sandbox running, the row is labeled `VM worker` because it cannot be tied
 to WSL alone. `--no-host` turns the host stream off; without interop you get device-wide numbers
 and a list of the Linux processes that hold `/dev/dxg`, with VRAM shown as `n/a`. On AMD GPUs in WSL,
