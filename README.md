@@ -178,7 +178,8 @@ Ascend container and PID-namespace behavior is not validated.
 
 On NVIDIA, device VRAM uses NVML's v2 memory reading when available, consistent with the device telemetry
 reading. If v2 is unavailable, the legacy reading is used and reported as such; it may include
-driver-reserved memory. The TUI's free memory is NVML's own free reading (`device.mem_free` in JSON),
+driver-reserved memory, and `device.mem_reserved` is `null` because the legacy API does not provide it.
+The TUI's free memory is NVML's own free reading (`device.mem_free` in JSON),
 not total minus used; it is omitted when unavailable. Windows WDDM uses a different adapter counter,
 so its value need not match NVML.
 
