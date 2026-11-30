@@ -204,6 +204,42 @@ class SummaryTests(unittest.TestCase):
 
         self.assertEqual(split_runs([first, older, rebooted]), [[first, older, rebooted]])
 
+    def test_mixed_power_and_temperature_sources_are_labelled_mixed(self):
+        samples = [snap(0, device={"temp": 60, "temp_kind": "", "power_w": 100, "power_kind": "Board"}),
+                   snap(1, device={"temp": 70, "temp_kind": "CPU package", "power_w": 50, "power_kind": "RAPL uncore"})]
+        m = summarize(samples)["runs"][0]["metrics"]
+        # numbers are untouched: only the label changes
+        self.assertEqual((m["power"]["avg"], m["power"]["peak"], m["power"]["readings"]), (75.0, 100, 2))
+        self.assertEqual((m["temperature"]["avg"], m["temperature"]["peak"], m["temperature"]["readings"]), (65.0, 70, 2))
+        self.assertEqual(m["power"]["source"], "mixed")
+        self.assertEqual(m["temperature"]["source"], "mixed")
+        text = to_text(summarize(samples))
+        self.assertIn("temperature (mixed)", text)
+        self.assertIn("power (mixed)", text)
+
+    def test_single_source_label_is_kept(self):
+        samples = [snap(0, device={"temp": 60, "temp_kind": "CPU package", "power_w": 100, "power_kind": "Board"}),
+                   snap(1, device={"temp": 70, "temp_kind": "CPU package", "power_w": 50, "power_kind": "Board"})]
+        m = summarize(samples)["runs"][0]["metrics"]
+        self.assertEqual(m["power"]["source"], "Board")
+        self.assertEqual(m["temperature"]["source"], "CPU package")
+
+    def test_own_sensor_only_has_no_source_label(self):
+        samples = [snap(0, device={"temp": 60, "temp_kind": "", "power_w": 100, "power_kind": ""}),
+                   snap(1, device={"temp": 70, "temp_kind": "", "power_w": 50, "power_kind": ""})]
+        m = summarize(samples)["runs"][0]["metrics"]
+        self.assertNotIn("source", m["power"])
+        self.assertNotIn("source", m["temperature"])
+
+    def test_kind_from_a_null_reading_does_not_label_real_readings(self):
+        samples = [snap(0, device={"temp": None, "temp_kind": "CPU package", "power_w": None, "power_kind": "Board"}),
+                   snap(1, device={"temp": 60, "temp_kind": "", "power_w": 100, "power_kind": ""})]
+        m = summarize(samples)["runs"][0]["metrics"]
+        self.assertNotIn("source", m["power"])
+        self.assertNotIn("source", m["temperature"])
+        self.assertEqual((m["power"]["avg"], m["power"]["peak"]), (100.0, 100))
+        self.assertEqual((m["temperature"]["avg"], m["temperature"]["peak"]), (60.0, 60))
+
     def test_load_skips_lines_that_do_not_parse(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "s.jsonl")
