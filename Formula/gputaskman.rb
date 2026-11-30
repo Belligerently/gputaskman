@@ -71,7 +71,7 @@ class Gputaskman < Formula
 
   def install
     venv = virtualenv_create(libexec, "python3.13")
-    venv.pip_install resources.reject(&:test?)
+    venv.pip_install resources
     venv.pip_install_and_link buildpath, build_isolation: false
   end
 
