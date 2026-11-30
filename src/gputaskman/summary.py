@@ -136,9 +136,23 @@ def _vram_peak_at(run: list[dict]) -> float | None:
     return at
 
 
-def _kind(run: list[dict], key: str) -> str:
-    """Where a fallback temperature or power reading comes from (for example "CPU package"), if any sample says."""
-    return next((k for k in (_dev(s, key) for s in run) if isinstance(k, str) and k), "")
+def _kind(run: list[dict], key: str, value_key: str) -> str:
+    """Where a temperature or power reading comes from, if all its readings agree.
+
+    Only samples with a numeric reading count (a kind recorded alongside a
+    null reading must not label the others). An empty kind is a distinct
+    source -- for temperature it means the GPU's own sensor -- so readings
+    from the own sensor and from e.g. "CPU package" are "mixed", as are
+    "Board" and "RAPL uncore" power readings. A single agreed source is
+    returned as-is; a lone empty kind means no label.
+    """
+    kinds = {k for s in run
+             if _number(_dev(s, value_key)) is not None
+             for k in (_dev(s, key),)
+             if isinstance(k, str)}
+    if len(kinds) > 1:
+        return "mixed"
+    return next(iter(kinds - {""}), "")
 
 
 def _larger_peak(p: dict) -> float | None:
@@ -193,9 +207,9 @@ def summarize_run(run: list[dict]) -> dict:
             metrics[key] = {"label": label, "unit": kind, **st}
     if "vram_used" in metrics and (at := _vram_peak_at(run)) is not None:
         metrics["vram_used"]["peak_at"] = at
-    if "temperature" in metrics and (k := _kind(run, "temp_kind")):
+    if "temperature" in metrics and (k := _kind(run, "temp_kind", "temp")):
         metrics["temperature"]["source"] = k
-    if "power" in metrics and (k := _kind(run, "power_kind")):
+    if "power" in metrics and (k := _kind(run, "power_kind", "power_w")):
         metrics["power"]["source"] = k
     total = next((t for t in (_number(s.get("vram_total")) for s in run) if t), None)
     return {"gpu": run[0].get("gpu"), "backend": run[0].get("backend"),
