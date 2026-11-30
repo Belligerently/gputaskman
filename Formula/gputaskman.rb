@@ -64,15 +64,15 @@ class Gputaskman < Formula
     sha256 "dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5"
   end
 
-  resource "uv-build" do
-    url "https://files.pythonhosted.org/packages/26/dd/d4f9408ef5ff36e9ad04f272b757142ee90b148f3f77bdabd6e8180c82c2/uv_build-0.9.26.tar.gz"
-    sha256 "ce87f3b6932229b3a5173891654d2b564881155da5114fa5590cf6eddf4d56b2"
+  resource "gputaskman-wheel" do
+    url "https://files.pythonhosted.org/packages/de/28/2ca73ae8a2c2f1216b338df5a9cfe26b62675532f1d72c4030ce2372296c/gputaskman-0.4.5-py3-none-any.whl"
+    sha256 "e30fc44b24ecee65a4a8370fc6e87508c528083b74dadf63b1e9a0600563668a"
   end
 
   def install
     venv = virtualenv_create(libexec, "python3.13")
-    venv.pip_install resources
-    venv.pip_install_and_link buildpath, build_isolation: false
+    venv.pip_install resources.reject { |resource| resource.name == "gputaskman-wheel" }
+    venv.pip_install_and_link resource("gputaskman-wheel")
   end
 
   test do
