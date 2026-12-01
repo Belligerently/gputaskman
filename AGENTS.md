@@ -56,7 +56,7 @@ these rules:
 cli.py ──► Collector.sample()  (collector.py)
             ├─ adapters        dxgi.py (Windows; tcc.py adds NVIDIA TCC GPUs that DXGI omits) / linux.enumerate_adapters / macos.enumerate_adapters
             ├─ counters        pdh.py GpuCounters (Windows PDH) / tcc.py TccCounters (NVML, TCC GPUs on Windows) /
-            │                  linux.py LinuxCounters (NVML, + drm.py for amdgpu, Intel, Mali) /
+            │                  linux.py LinuxCounters (NVML, + drm.py for amdgpu, Intel, Mali, Asahi) /
             │                  macos.py MacCounters (IOKit Metal clients + footprint poller: dirty and swapped graphics bytes)
             ├─ device metrics  nvml.py; drm.py read_device (AMD and Intel, Linux) (macOS: MacCounters.device from IOKit)
             ├─ WSL host        wslhost.py: HostStream (powershell PDH via interop), ContextTracker
@@ -157,6 +157,7 @@ Validated live: Windows 11 with an RTX 4080 SUPER (WDDM, plus WSL2), a Linux con
 RTX 3060 Ti, macOS 26.3.1 on an M4 Mac mini (Metal; own-user processes, not run as root),
 bare-metal Linux with an amdgpu Radeon RX 9070-series card plus a Radeon 610M (DRM path), and
 bare-metal Linux on a laptop with an RTX 4050 Laptop GPU plus an AMD Phoenix iGPU (NVML and DRM side by side).
+Asahi Linux on an M2 MacBook Air (`asahi` driver, no fdinfo: GPU detection and holder listing only) was validated by a contributor.
 Intel i915 (an Arc A770 with resizable BAR plus a UHD 730) was validated by a contributor, not repeated by
 the maintainer. So was an NVIDIA P102-100 in TCC mode on Windows (detection, telemetry, and per-process
 VRAM matching `nvidia-smi`), and Windows 10 22H2 with an RTX 2080 SUPER (WDDM; a fixed 1 GiB D3D12

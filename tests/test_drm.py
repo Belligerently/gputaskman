@@ -2319,5 +2319,100 @@ class IntelNoteTests(unittest.TestCase):
         self.assertEqual((amd["vram_total"], amd["memory_note"]), (16 * GiB, None))
 
 
+class AsahiTests(unittest.TestCase):
+    # Captured on an Apple MacBook Air (M2, 2022), kernel 7.2.15+2-asahi_1: the asahi driver prints no drm-* fields.
+    NO_FDINFO = "pos:\t0\nflags:\t0400002\nmnt_id:\t30\nino:\t134\n"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.proc = self.root / "proc"
+        self.proc.mkdir()
+
+    def make_card(self, address="206400000.gpu", node=1, render=128,
+                  compatible=("apple,agx-t8112", "apple,agx-g14g"), driver="asahi"):
+        device = self.root / "devices" / address
+        device.mkdir(parents=True)
+        lines = [f"DRIVER={driver}", "OF_NAME=gpu"]
+        lines += [f"OF_COMPATIBLE_{i}={c}" for i, c in enumerate(compatible)]
+        (device / "uevent").write_text("\n".join(lines) + "\n")
+        for name in (f"card{node}", f"renderD{render}"):
+            entry = self.root / "drm" / name
+            entry.mkdir(parents=True)
+            os.symlink(device, entry / "device")
+        return device
+
+    def counters(self):
+        counters = drm.DrmCounters(drm.cards(str(self.root / "drm")), proc=str(self.proc), clock=Clock())
+        counters.scan_budget = None
+        return counters
+
+    def test_discovery_names_the_soc_and_uses_a_platform_key(self):
+        self.make_card()
+        # The display controller is a separate DRM device on another driver: not a GPU we read.
+        display = self.root / "devices" / "display-subsystem"
+        display.mkdir(parents=True)
+        (display / "uevent").write_text("DRIVER=apple-drm\n")
+        (self.root / "drm" / "card2").mkdir(parents=True)
+        os.symlink(display, self.root / "drm" / "card2" / "device")
+        found = drm.cards(str(self.root / "drm"))
+        self.assertEqual(len(found), 1)
+        card = found[0]
+        self.assertEqual(card.name, "Apple M2 GPU (G14G, asahi)")
+        self.assertEqual(card.vendor_id, drm.VENDOR_APPLE)
+        self.assertLess(card.key, 0)
+        self.assertTrue(card.integrated)
+        self.assertEqual(card.vram_total, 0)
+        self.assertEqual(card.nodes, ("card1", "renderD128"))
+        adapter = drm.adapters(found)[0]
+        self.assertEqual((adapter.dedicated_vram, adapter.shared_system), (0, 0))
+
+    def test_unknown_soc_falls_back_to_generation_or_generic(self):
+        self.make_card(compatible=("apple,agx-t9999", "apple,agx-g99x"))
+        self.assertEqual(drm.cards(str(self.root / "drm"))[0].name, "Apple GPU (G99X, asahi)")
+        self.assertEqual(drm._apple_gpu_name({}, "asahi"), "Apple GPU (asahi)")
+
+    def test_holders_are_listed_with_everything_unknown(self):
+        self.make_card()
+        _write_fd(self.proc, 10, 3, self.NO_FDINFO, target="/dev/dri/renderD128")
+        _write_fd(self.proc, 10, 4, self.NO_FDINFO, target="/dev/dri/renderD128")
+        _write_fd(self.proc, 20, 3, self.NO_FDINFO, target="/dev/dri/card1")
+        _write_fd(self.proc, 30, 3, self.NO_FDINFO, target="/dev/dri/card2")  # display controller, not the GPU
+        _write_fd(self.proc, 40, 3, "pos:\t0\n", target="/dev/null")
+        counters = self.counters()
+        procs, adapters = counters.sample()
+        rows = procs[counters.cards[0].key]
+        self.assertEqual(sorted(rows), [10, 20])
+        for gpu in rows.values():
+            self.assertFalse(gpu.attributed)  # unattributed: vram_bytes is null in JSON, never 0 (rule 2)
+            self.assertEqual(gpu.drm_reason, drm.REASON_NO_FDINFO)
+            self.assertEqual(gpu.engine_reason, drm.REASON_NO_FDINFO)
+            self.assertIsNone(gpu.resident_gtt)
+            self.assertFalse(gpu.available & {"dedicated", "shared", "engine"})
+            self.assertEqual(gpu.engines, {})
+        self.assertIsNone(adapters[counters.cards[0].key].dedicated)
+
+    def test_standard_fdinfo_would_be_read_like_mali(self):
+        # Synthetic: no asahi kernel prints these yet. If one does, the standard fields keep their meaning.
+        self.make_card()
+        text = "drm-driver:\tasahi\ndrm-client-id:\t7\ndrm-resident-memory:\t8 MiB\ndrm-shared-memory:\t0\n"
+        _write_fd(self.proc, 10, 3, text, target="/dev/dri/renderD128")
+        counters = self.counters()
+        gpu = counters.sample()[0][counters.cards[0].key][10]
+        self.assertTrue(gpu.attributed)
+        self.assertEqual(gpu.dedicated, 8 * MiB)
+        self.assertEqual(gpu.drm_reason, "")
+
+    def test_device_readings_are_unknown(self):
+        self.make_card()
+        device = drm.read_device(drm.cards(str(self.root / "drm"))[0], 0)
+        self.assertEqual(device.source, "Asahi DRM")
+        self.assertIsNone(device.mem_total)
+        self.assertIsNone(device.mem_used)
+        self.assertIsNone(device.util_gpu)
+        self.assertIsNone(device.temp)
+
+
 if __name__ == "__main__":
     unittest.main()
