@@ -146,10 +146,10 @@ def _kind(run: list[dict], key: str, value_key: str) -> str:
     "Board" and "RAPL uncore" power readings. A single agreed source is
     returned as-is; a lone empty kind means no label.
     """
-    kinds = {k for s in run
-             if _number(_dev(s, value_key)) is not None
-             for k in (_dev(s, key),)
-             if isinstance(k, str)}
+    readings = [_dev(s, key) for s in run if _number(_dev(s, value_key)) is not None]
+    if any(not isinstance(kind, str) for kind in readings):
+        return ""
+    kinds = set(readings)
     if len(kinds) > 1:
         return "mixed"
     return next(iter(kinds - {""}), "")

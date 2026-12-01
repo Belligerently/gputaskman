@@ -240,6 +240,21 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual((m["power"]["avg"], m["power"]["peak"]), (100.0, 100))
         self.assertEqual((m["temperature"]["avg"], m["temperature"]["peak"]), (60.0, 60))
 
+    def test_missing_source_kind_does_not_overclaim_for_numeric_readings(self):
+        for missing_kind in (None, "absent"):
+            with self.subTest(missing_kind=missing_kind):
+                old_device = {"temp": 60, "power_w": 100}
+                if missing_kind is None:
+                    old_device.update(temp_kind=None, power_kind=None)
+                samples = [
+                    snap(0, device=old_device),
+                    snap(1, device={"temp": 70, "temp_kind": "CPU package",
+                                    "power_w": 50, "power_kind": "RAPL uncore"}),
+                ]
+                metrics = summarize(samples)["runs"][0]["metrics"]
+                self.assertNotIn("source", metrics["temperature"])
+                self.assertNotIn("source", metrics["power"])
+
     def test_load_skips_lines_that_do_not_parse(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "s.jsonl")
