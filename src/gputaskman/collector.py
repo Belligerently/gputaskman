@@ -496,7 +496,8 @@ class Collector:
                 snap.counter_status = (
                     "Apple silicon (Asahi) uses unified system memory, not dedicated VRAM. The asahi driver "
                     "publishes no per-process DRM fdinfo or device-wide memory and load, so processes holding "
-                    "the GPU are listed with memory and GPU% unavailable."
+                    "the GPU are listed with GPU% unavailable and memory as a ~ estimate of their CPU-mapped GPU "
+                    "buffers. Temperature and power appear when the devicetree exports the SMC's GPU sensors."
                 )
             if self.drm_card.intel and nv is not None:
                 from .drm import intel_counter_status
