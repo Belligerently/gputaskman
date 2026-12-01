@@ -86,6 +86,7 @@ class DrmCard:
     vram_used: int | None = None
     pmu_state: dict = field(default_factory=dict, repr=False)
     nodes: tuple[str, ...] = ()  # platform GPUs have no drm-pdev: match the exact device's DRM nodes instead
+    clock_max: int | None = None  # MHz, Apple: the highest devicetree operating point (static, not a reading)
 
 
 def _read(path: str) -> str | None:
@@ -405,6 +406,7 @@ def cards(root: str = "/sys/class/drm", pci_ids: str | None = None) -> list[DrmC
             integrated=(vram_total == 0) if intel else not os.path.exists(os.path.join(device, "mem_info_vram_vendor")),
             unified_video=_vcn_major(device) >= 4,
             intel=intel,
+            clock_max=_devicetree_max_clock(device) if apple else None,
             nodes=tuple(e.name for e in entries
                         if re.fullmatch(r"card\d+|renderD\d+", e.name)
                         and os.path.realpath(os.path.join(e.path, "device")) == os.path.realpath(device)) if mali else (),
@@ -421,6 +423,98 @@ def _apple_gpu_name(uevent: dict[str, str], driver: str) -> str:
     generation = next((m.upper() for m in models if re.fullmatch(r"g\d+[a-z]", m)), "")
     detail = ", ".join(filter(None, (generation, driver)))
     return f"Apple {soc} GPU ({detail})" if soc else f"Apple GPU ({detail})"
+
+
+def _devicetree_max_clock(device: str) -> int | None:
+    """Highest opp-hz (MHz) of the OPP table the device's operating-points-v2 phandle names; None if unreadable.
+
+    The table is a sibling of the GPU node or of one of its ancestors (on Apple SoCs, /opp-table-gpu), so only those
+    directories are searched: a few dozen entries, read once at startup."""
+    node = os.path.realpath(os.path.join(device, "of_node"))
+    try:
+        with open(os.path.join(node, "operating-points-v2"), "rb") as f:
+            phandle = f.read(4)
+    except OSError:
+        return None
+    if len(phandle) != 4:
+        return None
+    parent = os.path.dirname(node)
+    while parent and parent != os.path.dirname(parent):
+        try:
+            children = [e.path for e in os.scandir(parent) if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            break
+        for child in children:
+            try:
+                with open(os.path.join(child, "phandle"), "rb") as f:
+                    if f.read(4) != phandle:
+                        continue
+            except OSError:
+                continue
+            rates = []
+            for opp in os.scandir(child):
+                try:
+                    with open(os.path.join(opp.path, "opp-hz"), "rb") as f:
+                        raw = f.read()
+                except OSError:
+                    continue
+                if raw and len(raw) % 8 == 0:
+                    rates.append(int.from_bytes(raw[:8], "big"))
+                elif len(raw) == 4:
+                    rates.append(int.from_bytes(raw, "big"))
+            return max(rates) // 1_000_000 if rates else None
+        if os.path.basename(parent) == "base":  # /sys/firmware/devicetree/base: the tree's root
+            break
+        parent = os.path.dirname(parent)
+    return None
+
+
+# macsmc_hwmon sensor labels for the GPU (Asahi devicetrees name them); the SMC belongs to the one SoC whose GPU this is.
+_SMC_GPU_TEMP = re.compile(r"GPU Temperature( \d+)?")
+_SMC_GPU_POWER = "GPU Power"
+
+
+def _smc_gpu_sensors(root: str = "/sys/class/hwmon") -> tuple[float | None, float | None]:
+    """(hottest GPU temperature in C, GPU power in W) from the Apple SMC's hwmon; None for a sensor it doesn't export."""
+    temps: list[float] = []
+    power = None
+    try:
+        hwmons = [e.path for e in os.scandir(root)]
+    except OSError:
+        return None, None
+    for hwmon in hwmons:
+        if _read(os.path.join(hwmon, "name")) != "macsmc_hwmon":
+            continue
+        try:
+            labels = [e.name for e in os.scandir(hwmon) if e.name.endswith("_label")]
+        except OSError:
+            continue
+        for label_file in labels:
+            label = _read(os.path.join(hwmon, label_file))
+            value = _int(os.path.join(hwmon, label_file[:-len("_label")] + "_input"))
+            if label is None or value is None:
+                continue
+            if label_file.startswith("temp") and _SMC_GPU_TEMP.fullmatch(label):
+                temps.append(value / 1000)  # millidegrees C
+            elif label_file.startswith("power") and label == _SMC_GPU_POWER:
+                power = value / 1_000_000  # microwatts
+    return (max(temps) if temps else None), power
+
+
+def _mapped_bytes(proc: str, pid: int, nodes: tuple[str, ...]) -> int | None:
+    """Bytes of this process's mappings of the GPU's DRM nodes (/proc/<pid>/maps sizes); None if unreadable."""
+    paths = {"/dev/dri/" + n for n in nodes}
+    total = 0
+    try:
+        with open(os.path.join(proc, str(pid), "maps"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split(maxsplit=5)
+                if len(parts) == 6 and parts[5].rstrip("\n") in paths:
+                    start, _, end = parts[0].partition("-")
+                    total += int(end, 16) - int(start, 16)
+    except (OSError, ValueError):
+        return None
+    return total
 
 
 def adapters(found: list[DrmCard]) -> list[Adapter]:
@@ -573,8 +667,11 @@ def _intel_throttle(gt: str, *, xe: bool = False) -> list[str] | None:
 def read_device(card: DrmCard, index: int) -> DeviceTelemetry:
     """NVIDIA-shaped device metrics for one DRM card, read from sysfs."""
     if card.driver in ASAHI_DRIVERS:
+        temp, power = _smc_gpu_sensors()
+        # The current clock and load aren't exposed; the maximum is the devicetree's top operating point.
         return DeviceTelemetry(index=index, name=card.name, driver_model=card.driver, source="Asahi DRM",
-                               throttle=None)
+                               throttle=None, sm_clock_max=card.clock_max, temp=temp,
+                               power_w=power)
     if card.driver in MALI_DRIVERS:
         return DeviceTelemetry(index=index, name=card.name, driver_model=card.driver, source="Mali DRM",
                                throttle=None)
@@ -1326,6 +1423,10 @@ class DrmCounters:
             elif self.partial:
                 reason = REASON_PARTIAL_SCAN
             proc.drm_reason = reason
+            if no_fdinfo and complete:
+                mapped = _mapped_bytes(self._proc, pid, by_key[key].nodes)
+                # Nothing mapped says nothing about its buffers: no estimate, not 0 (rule 2).
+                proc.mapped_estimate = float(mapped) if mapped else None
             if reason:
                 proc.attributed = False
                 proc.available -= {"dedicated", "shared"}
