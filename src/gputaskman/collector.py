@@ -492,6 +492,12 @@ class Collector:
                     "Device-wide memory and load are unavailable. Per-process engine timing requires kernel "
                     "fdinfo support and profiling enabled by the administrator; gputaskman never enables it."
                 )
+            if nv is not None and nv.source == "Asahi DRM":
+                snap.counter_status = (
+                    "Apple silicon (Asahi) uses unified system memory, not dedicated VRAM. The asahi driver "
+                    "publishes no per-process DRM fdinfo or device-wide memory and load, so processes holding "
+                    "the GPU are listed with memory and GPU% unavailable."
+                )
             if self.drm_card.intel and nv is not None:
                 from .drm import intel_counter_status
 
