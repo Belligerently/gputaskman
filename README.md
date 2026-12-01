@@ -676,6 +676,7 @@ uv run --locked gputaskman diff before.json after.json   # compare two --json sn
 uv run --locked gputaskman record -o session.jsonl --duration 300   # append one --json snapshot per second for 5 minutes
 uv run --locked gputaskman replay session.jsonl                     # play that recording back, offline
 uv run --locked gputaskman summary session.jsonl   # average and peak readings and top processes of a recording
+uv run --locked gputaskman compare before.jsonl after.jsonl   # offline: did the later run use more GPU memory?
 uv run --locked gputaskman --no-host    # WSL: don't read Windows host counters through interop
 uv run --locked gputaskman --no-system  # don't sample system RAM/CPU: no panel, columns, or JSON section
 uv run --locked gputaskman --help
@@ -1009,6 +1010,22 @@ two samples are further apart than ten times the file's median interval or 60 se
 A snapshot that conflicts with a known adapter identity from earlier in the run starts a new run,
 even if the GPUs share a name and some intervening snapshots have no adapter identity.
 A slow sample or two stays inside its run; recording again tomorrow into the same file is a second run.
+
+`compare` reads two recordings, or two runs of one file, and collects nothing. It does not need a GPU.
+
+```powershell
+uv run --locked gputaskman compare baseline.jsonl candidate.jsonl
+uv run --locked gputaskman compare baseline.jsonl candidate.jsonl --vram-above-gib 8
+uv run --locked gputaskman compare sessions.jsonl sessions.jsonl --baseline-run 1 --candidate-run 2
+```
+
+`gtm compare` is the same command. Run numbers are 1-based. A file with one run uses that run. A file with several runs and no selector lists each run's GPU and time span and names the flag that picks one (`--baseline-run` or `--candidate-run`). The two runs have to be the same GPU and backend. Adapter identity follows `diff`: a PCI or vendor conflict stops the comparison, and a weak match (no PCI address, or a Windows adapter key that changed) warns and continues.
+
+The table has Baseline, Candidate, and Change. Each change is the candidate minus the baseline, from the unrounded readings. Peak and sample-average device VRAM come from recorded `vram_used`. A `null` is skipped, not counted as 0, and a measured 0 stays 0. The sample-average is the mean of the samples that had a reading, not a time-weighted mean. `--json` prints one object: the selected runs, these metrics, the process groups, and any warnings. Bytes and seconds are raw numbers, and an unknown value is `null`. A higher candidate is a normal result; the command still exits 0.
+
+`--vram-above-gib` adds two rows. The threshold is a finite number of GiB, zero or greater. Estimated time above it, and usable VRAM coverage, come from the timestamps in the selected run. Each interval is one sample to the next sample. It counts only when both samples have a finite `taken` and a device `vram_used`, and the clock moves forward. The whole duration is charged to the earlier reading, so a spike that is already over by the next sample still counts for the time between them. A reading exactly at the threshold does not count. A sample with no device reading is a break: the samples before and after it are not joined into one longer interval. The last sample adds no time after itself. A gap that split the file into two runs is outside the selected run. If at least one interval qualifies and none of the earlier readings are over the line, the estimate is 0. If no interval qualifies, the estimate is unavailable and the coverage is 0. This is a step hold of the recorded samples, not a measurement of the moments between them.
+
+Process groups use the same identity as `summary`: host and process name, with WSL host rows kept apart. Rows that share that identity in one sample are added together, then the peak is the largest of those sums. Only measured `vram_bytes` count. Inferred memory and compressed graphics stay out. Groups are matched across the two runs by that identity, so a restarted process can have a new PID. Comparable groups are ordered by the absolute peak change, then by name. A group seen on only one side is labeled, and its change is left unknown. Those peaks can fall at different samples, so the group changes are not pieces of the device change.
 
 ### Replaying a recording
 
@@ -1506,6 +1523,7 @@ downloads are bundled in this repository.
 | `diff.py` | Before/after comparison of two `--json` snapshots |
 | `record.py` | `gputaskman record`: appends one `--json` snapshot per interval to a JSON Lines file |
 | `summary.py` | `gputaskman summary`: average and peak readings and top processes per run of a record file |
+| `compare.py` | `gputaskman compare`: offline comparison of two recorded runs |
 | `replay.py` | `gputaskman replay`: offline playback of a `record` JSON Lines file |
 
 ## Next
