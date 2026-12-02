@@ -92,6 +92,8 @@ DRM_NOTES = {
     "primary": ("VRAM n/a: this process opened the GPU through /dev/dri/card*, which root-owned services such as "
                 "logind may also hold where a normal user can't see them; run as root to check."),
     "incomplete": "VRAM and GPU% n/a: some of this process's file descriptors or fdinfo couldn't be read.",
+    "no_fdinfo": ("VRAM and GPU% n/a: this process holds the GPU, but its driver (asahi) publishes no DRM fdinfo, "
+                  "so its memory and engine time can't be read."),
     "partial_scan": ("VRAM and GPU% n/a this refresh: the scan budget ran out before every process's fds were "
                      "listed, so another holder of this DRM client can't be ruled out."),
 }

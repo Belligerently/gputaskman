@@ -3,7 +3,7 @@
 **An `htop` for what's inside your GPU, not just how full it is.**
 
 Windows with NVIDIA/AMD telemetry and Intel WDDM activity, plus Linux and WSL support (NVIDIA
-everywhere, AMD, Intel, and ARM Mali on native Linux; see
+everywhere, AMD, Intel, ARM Mali, and Apple silicon under Asahi Linux on native Linux; see
 [Linux and WSL](#linux-and-wsl)) and macOS on Apple Silicon and Intel (see
 [macOS](#macos-apple-silicon-and-intel)). A terminal UI
 that connects per-process GPU memory and engine activity with loaded runtimes, model files, and
@@ -144,7 +144,7 @@ skips the consistency check, so do not use it after changing dependencies.
 Tagged releases include portable Linux builds: `gputaskman-VERSION-linux-x64.tar.gz` and
 `gputaskman-VERSION-linux-arm64.tar.gz`. They need glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
 or newer) and an NVIDIA driver (or, on native Linux, an AMD GPU on the `amdgpu` driver, an Intel GPU on `i915`,
-an ARM Mali GPU on `panfrost`/`panthor`,
+an ARM Mali GPU on `panfrost`/`panthor`, an Apple silicon GPU on Asahi Linux's `asahi` driver,
 or a Huawei Ascend 310P with `npu-smi`). NVIDIA works natively, in containers, and in WSL:
 
 ```bash
@@ -273,6 +273,24 @@ kernel interfaces. To validate a board, include its GPU/SoC, distribution, kerne
 `gputaskman --list-gpus`, and `--json` output while idle and during a known graphics workload.
 Review process names and paths before sharing output. Compare the process counters with its
 `/proc/<pid>/fdinfo/<fd>`; unavailable counters are expected on older/vendor kernels.
+
+**Apple silicon GPUs on Asahi Linux** (the `asahi` DRM driver) are detected as platform devices,
+like Mali, and named from the devicetree (for example `Apple M2 GPU (G14G, asahi)`). The display
+controller (`apple-drm`) is a separate DRM device and is not listed as a GPU. No vendor library is needed.
+
+The `asahi` driver publishes no DRM fdinfo today: `/proc/<pid>/fdinfo/<fd>` for its render node has
+no `drm-*` fields. So gputaskman lists every inspectable process that holds the GPU's nodes, but
+its VRAM and GPU% are `n/a` with the reason `no_fdinfo` (`vram_unattributed_reason` and
+`engine_unavailable_reason` in JSON), never 0. Device-wide memory, load, temperature and clocks are
+unavailable too; the GPU shares system RAM, which is not counted as GPU capacity. If a future kernel
+prints the standard `drm-resident-memory`/`drm-shared-memory`/`drm-engine-*` fields, they are read
+the same way as Mali's (covered by synthetic tests only).
+
+Validated on an Apple MacBook Air (M2, 2022; AGX G14G, `apple,agx-t8112`) running kernel
+`7.2.15+2-asahi_1` with the niri compositor: `--list-gpus` shows the GPU, the processes listed match
+the holders of `/dev/dri/renderD128` and `/dev/dri/card1` found in `/proc/*/fd`, and a process that
+opens the render node appears with `no_fdinfo` and disappears after closing it. Other Apple SoCs
+(M1, M1/M2 Pro/Max/Ultra) are not validated.
 
 **AMD GPUs on native Linux** (the `amdgpu` driver) need no ROCm, AMD SMI, or extra package: the
 kernel already exposes what's needed.

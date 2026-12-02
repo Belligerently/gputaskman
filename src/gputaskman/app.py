@@ -126,6 +126,8 @@ the size of the card's local-memory PCI window (an estimate; unknown on an integ
 the VRAM column, not dedicated VRAM; Shared/Paged and device-wide memory/load stay unavailable.
 Engine timing requires kernel support and administrator-enabled profiling; the monitor never enables it.
 Proprietary `/dev/mali*` and `lima` drivers are not supported. Mali hardware is not yet validated.
+**Apple silicon on Asahi Linux** (`asahi`) is detected, and processes holding the GPU are listed, but the driver
+publishes no DRM fdinfo: per-process VRAM and GPU%, and device-wide memory/load, stay unavailable.
 Only processes you can inspect are
 listed, and the header says how many it couldn't; run with `sudo` to see other users'. Under **WSL**, Windows
 charges all Linux GPU memory to the VM (`vmwp.exe`), so VRAM and load are device-wide only; rows

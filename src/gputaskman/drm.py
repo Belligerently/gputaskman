@@ -8,6 +8,8 @@ temperature and power directly; i915/xe expose temperature (hwmon), frequency (g
 counter, and have no per-process or device-wide memory sysfs beyond a discrete card's resizable BAR.
 Panfrost/panthor expose Mali's unified system-memory buffers and optional engine timing through fdinfo;
 platform devices are paired by their DRM nodes, and device-wide memory stays unknown.
+Asahi (Apple silicon AGX) is a platform device too. Its driver prints no DRM fdinfo today, so processes holding its
+nodes are listed with memory and load unknown; if a kernel adds the standard fields, they are read like Mali's.
 """
 
 from __future__ import annotations
@@ -34,7 +36,16 @@ from .pdh import AdapterGpu, ProcGpu
 _LOCAL_BAR_MIN = 1 << 30  # 1 GiB: smallest real local-memory BAR we accept (Arc A310 is 4 GiB)
 
 MALI_DRIVERS = ("panfrost", "panthor")
-DRIVERS = ("amdgpu", "i915", "xe", *MALI_DRIVERS)
+ASAHI_DRIVERS = ("asahi",)
+# Platform (non-PCI) GPUs: no drm-pdev, paired through the exact device's DRM nodes, unified system memory.
+PLATFORM_DRIVERS = (*MALI_DRIVERS, *ASAHI_DRIVERS)
+DRIVERS = ("amdgpu", "i915", "xe", *PLATFORM_DRIVERS)
+VENDOR_APPLE = 0x106B
+# Apple SoC compatible strings (devicetree "apple,agx-<soc>") to marketing names; unknown SoCs keep the GPU generation.
+_APPLE_SOCS = {
+    "t8103": "M1", "t6000": "M1 Pro", "t6001": "M1 Max", "t6002": "M1 Ultra",
+    "t8112": "M2", "t6020": "M2 Pro", "t6021": "M2 Max", "t6022": "M2 Ultra",
+}
 SCAN_BUDGET = 0.05  # seconds per refresh for listing process fds (one-shot output: no limit)
 
 _SIZE_UNITS = {
@@ -74,7 +85,7 @@ class DrmCard:
     # shared buffers can double-count); None = no readable client, unknown.
     vram_used: int | None = None
     pmu_state: dict = field(default_factory=dict, repr=False)
-    nodes: tuple[str, ...] = ()  # Mali has no drm-pdev: match the exact device's DRM nodes instead
+    nodes: tuple[str, ...] = ()  # platform GPUs have no drm-pdev: match the exact device's DRM nodes instead
 
 
 def _read(path: str) -> str | None:
@@ -189,7 +200,9 @@ def parse_fdinfo(text: str) -> dict | None:
             "engines": engines or None,
             "cycles": cycles or None,
         }
-    if fields["drm-driver"] in MALI_DRIVERS:
+    if fields["drm-driver"] in PLATFORM_DRIVERS:
+        # Asahi prints no fdinfo today; should a kernel add the standard drm-resident/shared-memory fields,
+        # they mean the same as on Mali (not validated on hardware).
         resident = parse_size(fields.get("drm-resident-memory"))
         return {
             "driver": fields["drm-driver"],
@@ -345,7 +358,7 @@ def cards(root: str = "/sys/class/drm", pci_ids: str | None = None) -> list[DrmC
         driver = _driver(device)
         if driver not in DRIVERS:
             continue
-        mali = driver in MALI_DRIVERS
+        mali = driver in PLATFORM_DRIVERS  # any platform GPU, Mali or Apple AGX
         if not mali and entry.name.startswith("renderD"):
             continue
         uevent = _uevent(device)
@@ -354,7 +367,8 @@ def cards(root: str = "/sys/class/drm", pci_ids: str | None = None) -> list[DrmC
         if pdev in seen:
             continue
         seen.add(pdev)
-        vendor_id = VENDOR_ARM if mali else _hex_id(os.path.join(device, "vendor"))
+        apple = driver in ASAHI_DRIVERS
+        vendor_id = VENDOR_APPLE if apple else VENDOR_ARM if mali else _hex_id(os.path.join(device, "vendor"))
         device_id = _hex_id(os.path.join(device, "device"))
         intel = vendor_id == 0x8086 and driver in ("i915", "xe")
         vram_total = _int(os.path.join(device, "mem_info_vram_total")) or 0
@@ -382,7 +396,8 @@ def cards(root: str = "/sys/class/drm", pci_ids: str | None = None) -> list[DrmC
             driver=driver,
             vendor_id=vendor_id,
             device_id=device_id,
-            name=f"ARM Mali ({driver})" if mali else _card_name(device, vendor_id, device_id, pci_ids),
+            name=(_apple_gpu_name(uevent, driver) if apple else f"ARM Mali ({driver})" if mali
+                  else _card_name(device, vendor_id, device_id, pci_ids)),
             vram_total=vram_total,
             # amdgpu reports the VRAM chips' vendor only for a discrete card; an APU's "VRAM" is a RAM
             # carve-out. Intel reports no vendor node at all: a card with a local-memory BAR is discrete,
@@ -396,6 +411,16 @@ def cards(root: str = "/sys/class/drm", pci_ids: str | None = None) -> list[DrmC
         ))
     found.sort(key=lambda c: (c.integrated, -c.vram_total))
     return found
+
+
+def _apple_gpu_name(uevent: dict[str, str], driver: str) -> str:
+    """'Apple M2 GPU (G14G, asahi)' from the devicetree compatible strings; generic when they are missing."""
+    compatible = [v for k, v in sorted(uevent.items()) if re.fullmatch(r"OF_COMPATIBLE_\d+", k)]
+    models = [v.split(",", 1)[1][len("agx-"):] for v in compatible if v.startswith("apple,agx-")]
+    soc = next((_APPLE_SOCS[m] for m in models if m in _APPLE_SOCS), "")
+    generation = next((m.upper() for m in models if re.fullmatch(r"g\d+[a-z]", m)), "")
+    detail = ", ".join(filter(None, (generation, driver)))
+    return f"Apple {soc} GPU ({detail})" if soc else f"Apple GPU ({detail})"
 
 
 def adapters(found: list[DrmCard]) -> list[Adapter]:
@@ -547,6 +572,9 @@ def _intel_throttle(gt: str, *, xe: bool = False) -> list[str] | None:
 
 def read_device(card: DrmCard, index: int) -> DeviceTelemetry:
     """NVIDIA-shaped device metrics for one DRM card, read from sysfs."""
+    if card.driver in ASAHI_DRIVERS:
+        return DeviceTelemetry(index=index, name=card.name, driver_model=card.driver, source="Asahi DRM",
+                               throttle=None)
     if card.driver in MALI_DRIVERS:
         return DeviceTelemetry(index=index, name=card.name, driver_model=card.driver, source="Mali DRM",
                                throttle=None)
@@ -946,6 +974,7 @@ REASON_SHARED_BUFFERS = "shared_buffers"  # the client holds buffers shared with
 REASON_PRIMARY = "primary"  # opened via /dev/dri/card*, whose root-held copies (logind) a normal user can't see
 REASON_INCOMPLETE = "incomplete"  # some of its fds or fdinfo couldn't be read
 REASON_PARTIAL_SCAN = "partial_scan"  # the budget ran out before every process was listed: a holder may be missed
+REASON_NO_FDINFO = "no_fdinfo"  # the driver prints no DRM fdinfo (Asahi today): the process holds the GPU, bytes unknown
 
 
 class DrmCounters:
@@ -1081,7 +1110,7 @@ class DrmCounters:
         fd handed to an already-running process shows up a refresh or two late.
         """
         by_pdev = {c.pdev: c.key for c in self.cards}
-        mali_nodes = {node: c for c in self.cards if c.driver in MALI_DRIVERS for node in c.nodes}
+        platform_nodes = {node: c for c in self.cards if c.driver in PLATFORM_DRIVERS for node in c.nodes}
         clients: dict[tuple, list] = {}
         kfd: set[int] = set()
         incomplete: set[int] = set()
@@ -1140,14 +1169,22 @@ class DrmCounters:
                     continue  # closed since the listing
                 read_at = self._clock()
                 info = parse_fdinfo(text)
-                if info and info["driver"] in MALI_DRIVERS:
+                # Asahi prints no DRM fdinfo at all: holding its node is the only evidence there is.
+                no_fdinfo = info is None and getattr(platform_nodes.get(os.path.basename(target)), "driver",
+                                                     None) in ASAHI_DRIVERS
+                if no_fdinfo or (info and info["driver"] in PLATFORM_DRIVERS):
                     try:
                         target = os.readlink(os.path.join(self._proc, str(pid), "fd", name))
                     except OSError:
                         incomplete.add(pid)
                         continue
-                    card = mali_nodes.get(os.path.basename(target))
-                    if not target.startswith("/dev/dri/") or card is None or card.driver != info["driver"]:
+                    card = platform_nodes.get(os.path.basename(target))
+                    if no_fdinfo and card is not None and card.driver in ASAHI_DRIVERS:
+                        # The fd proves the process holds this GPU, nothing more.
+                        # One client per fd (no client id), every reading unknown, never 0 (rule 2).
+                        info = {"driver": card.driver, "client_id": None, "pdev": card.pdev, "vram": None,
+                                "gtt": None, "shared": None, "cpu": None, "engines": None, "fdinfo": False}
+                    if not info or not target.startswith("/dev/dri/") or card is None or card.driver != info["driver"]:
                         continue  # never pair by driver/name or by an assumed GPU index
                     info["pdev"] = card.pdev
                 if not info or info["driver"] not in DRIVERS or info["pdev"] not in by_pdev:
@@ -1213,7 +1250,7 @@ class DrmCounters:
         by_key = {c.key: c for c in self.cards}
         unified = {c.pdev for c in self.cards if c.unified_video}
         intel_pdevs = {c.pdev for c in self.cards if c.intel}
-        mali_pdevs = {c.pdev for c in self.cards if c.driver in MALI_DRIVERS}
+        platform_pdevs = {c.pdev for c in self.cards if c.driver in PLATFORM_DRIVERS}
         procs: dict[int, dict[int, ProcGpu]] = {c.key: {} for c in self.cards}
         clients, kfd, incomplete = self._clients()
         self._stamp_intel_memory(clients)
@@ -1229,11 +1266,11 @@ class DrmCounters:
         for client_key, (owners, info, _render, read_at) in clients.items():
             old = self._prev.get(client_key)
             if info["engines"] is None:
-                if old is not None and info["pdev"] not in mali_pdevs:
+                if old is not None and info["pdev"] not in platform_pdevs:
                     current[client_key] = old
                 continue
             high = dict(old[0]) if old else {}
-            if info["pdev"] in mali_pdevs and high.keys() != info["engines"].keys():
+            if info["pdev"] in platform_pdevs and high.keys() != info["engines"].keys():
                 high = {}  # changed profiling fields need a fresh baseline, not a stale engine set
             for name, ns in info["engines"].items():
                 high[name] = max(ns, high.get(name, 0))  # the DRM spec allows a counter to step back briefly
@@ -1254,7 +1291,7 @@ class DrmCounters:
             # dedicated VRAM, so there is no shared (spill) counter for it. The bytes it holds are charged
             # as the process's GPU memory in the VRAM column when provably private (below).
             unified_memory = ((by_key[key].intel and by_key[key].integrated)
-                              or by_key[key].driver in MALI_DRIVERS)
+                              or by_key[key].driver in PLATFORM_DRIVERS)
             if unified_memory:
                 proc.available.discard("shared")
             # Every buffer this process can reach, shared ones included: a reference, never summed (rule 1).
@@ -1267,9 +1304,12 @@ class DrmCounters:
             # Bytes are charged to this process only when nothing else can hold them: one visible holder, reached
             # through a render node, no shared buffers at all, and every value known. Anything else leaves the whole
             # process's bytes in the adapter's unattributed part instead of charging one by guess (rules 1 and 5).
+            no_fdinfo = any(i.get("fdinfo") is False for i in infos)
             reason = ""
             if pid in incomplete:
                 reason = REASON_INCOMPLETE
+            elif no_fdinfo:
+                reason = REASON_NO_FDINFO
             elif any(len(c[0]) > 1 for _k, c in held):
                 reason = REASON_SHARED_CLIENT
             elif unidentified:
@@ -1300,7 +1340,7 @@ class DrmCounters:
 
             engines: dict[str, float] = {}
             if unidentified:
-                proc.engine_reason = REASON_CLIENT_ID
+                proc.engine_reason = REASON_NO_FDINFO if no_fdinfo else REASON_CLIENT_ID
             for client_key, (owners, info, _render, read_at) in held:
                 old = self._prev.get(client_key)
                 if (unidentified or proc.kfd or not complete or self.partial or len(owners) > 1
@@ -1308,7 +1348,7 @@ class DrmCounters:
                         or (info["engines"] is not None and (
                             old is None or read_at - old[1] <= 0
                             # Mali profiling fields can appear or vanish: a changed set has no valid interval.
-                            or (info["pdev"] in mali_pdevs and info["engines"].keys() != old[0].keys())))):
+                            or (info["pdev"] in platform_pdevs and info["engines"].keys() != old[0].keys())))):
                     engines = {}
                     proc.available.discard("engine")  # unknown, not 0 (rule 2)
                     break
@@ -1320,14 +1360,14 @@ class DrmCounters:
                              for name, ns in current[client_key][0].items()}
                 for name, pct in rates.items():
                     engine = _engine_key(name, info["pdev"] in unified, info["pdev"] in intel_pdevs,
-                                         info["pdev"] in mali_pdevs)
+                                         info["pdev"] in platform_pdevs)
                     engines[engine] = min(100.0, engines.get(engine, 0.0) + pct)
             for engine, pct in engines.items():
                 proc.engines[engine] = pct
             procs[key][pid] = proc
 
         for client_key, value in self._prev.items():  # keep baselines of clients a deferred scan missed, briefly
-            if client_key not in current and client_key[0] not in mali_pdevs and now - value[1] < _PRUNE_NS:
+            if client_key not in current and client_key[0] not in platform_pdevs and now - value[1] < _PRUNE_NS:
                 current[client_key] = value
         self._prev = current
         return procs, adapters
