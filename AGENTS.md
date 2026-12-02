@@ -135,6 +135,13 @@ each extracted executable without Python, and publishes them together with check
 notes. The build fails if the tag does not match `project.version`. A manual `workflow_dispatch`
 run builds artifacts without publishing.
 
+The `sign-windows` job signs each `gputaskman.exe` with Azure Trusted Signing (account `hanselman`,
+profile `WindowsEdgeLight`), requires `Get-AuthenticodeSignature` to report `Valid`, and rebuilds the
+ZIP and checksum with `build_portable.py --repack`. Publishing depends on it, so an unsigned Windows
+build is never released. It needs the repository secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and
+`AZURE_CLIENT_SECRET`. Only gputaskman's own executable is signed; bundled Python and package
+binaries keep their upstream signatures (or none).
+
 The same workflow builds a wheel and source distribution, then publishes them to PyPI after all
 builds succeed on a tag. Trusted Publishing uses GitHub OIDC in the `pypi` environment; no API
 token is stored. The PyPI publisher must match owner `shanselman`, repository `gputaskman`,

@@ -64,9 +64,10 @@ or PowerShell in the extracted folder:
 ```
 
 No Python, uv, CUDA Toolkit, model download, or installation is needed. A supported GPU with a
-current Windows WDDM driver is required. Builds are currently **unsigned**; code signing
-and an installer are not part of this initial distribution. Each ZIP includes licenses and a
-`.zip.sha256` companion file is published for integrity checks.
+current Windows WDDM driver is required. Release builds of `gputaskman.exe` are code-signed with
+Azure Trusted Signing; check with `Get-AuthenticodeSignature .\gputaskman.exe` (releases before
+v0.4.7 are unsigned). There is no installer. Each ZIP includes licenses and a `.zip.sha256`
+companion file is published for integrity checks.
 
 ## Clone and run
 
