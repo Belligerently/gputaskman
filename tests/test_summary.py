@@ -282,6 +282,21 @@ class SummaryTests(unittest.TestCase):
                 main()
             self.assertIn("no gputaskman record snapshots", err.getvalue())
 
+    def test_summary_keeps_complete_utf16_snapshots_before_a_truncated_line(self):
+        complete = "\n".join(json.dumps(snap(i)) for i in (0, 1))
+        incomplete = json.dumps(snap(2))[:40]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "legacy.jsonl")
+            with open(path, "wb") as f:
+                f.write(f"{complete}\n{incomplete}".encode("utf-16")[:-1])
+
+            out = io.StringIO()
+            with patch("sys.argv", ["gputaskman", "summary", path, "--json"]), contextlib.redirect_stdout(out):
+                main()
+
+            result = json.loads(out.getvalue())
+            self.assertEqual((result["samples"], result["skipped_lines"]), (2, 1))
+
 
 if __name__ == "__main__":
     unittest.main()
