@@ -28,6 +28,8 @@ from .report import (DRM_RESIDENT_NOTE, WDDM_DEVICE_NOTE, WSL_EMPTY, drm_note, h
                      inferred_note, intel_memory_note, macos_memory_label, macos_note, vram_label, vram_total_label,
                      wddm_fallback_note, wsl_note)
 
+# Width of the " used / total" label on the VRAM line; e.g. " 14.51 GB / 15.93 GB" is 20.
+USED_LABEL_WIDTH = 21
 KIND_STYLE = {
     "LLM": "bold magenta", "decision": "bold orchid", "decision?": "orchid",
     "embedding": "plum2", "speech": "light_sky_blue1", "diffusion": "orchid",
@@ -585,18 +587,9 @@ class GpuTaskManager(App):
         parts = [(v * scale, KIND_STYLE.get(k, "white")) for k, v in order] if s.vram_used is not None else []
         other = max(s.vram_used - attributed * scale, 0) if s.vram_used is not None else 0
         parts.append((other, "grey35"))
-        width = max(min(self.size.width - 40, 90), 20)
-        vram = Text("VRAM " if s.backend != "metal" or macos_memory_label(s) == "VRAM" else "GPU mem ")
-        vram.append_text(stacked_bar(parts, s.vram_total, width))
-        used_label = gb(s.vram_used) if s.vram_used is not None else "N/A"
-        vram.append(f" {used_label} / {vram_total_label(s)}", style="bold")
-        legend = Text("     ")
-        for k, v in order[:7]:
-            legend.append("■ ", style=KIND_STYLE.get(k, "white"))
-            legend.append(f"{k} {gb(v)}  ")
-        if other > 32 << 20:
-            legend.append("■ ", style="grey35")
-            legend.append(f"unattributed {gb(other)}  ")
+        # free and shared(RAM) go at the end of the VRAM line, after a fixed-width used/total label, so they
+        # sit in the same column on every GPU instead of trailing a legend whose length varies (#159).
+        tail = Text()
         if s.vram_used is not None and s.vram_total and s.shared_is_spill and not intel_memory_note(s):
             nvml_memory = (s.backend == "nvml" or
                            (s.backend == "wsl" and ((s.adapter and s.adapter.vendor_id == VENDOR_NVIDIA) or
@@ -604,9 +597,25 @@ class GpuTaskManager(App):
             free = nv.mem_free if nvml_memory and nv and nv.source == "NVML" else (
                 None if nvml_memory else max(s.vram_total - s.vram_used, 0))
             if free is not None:
-                legend.append(f"free {gb(free)}", style="grey62")
+                tail.append(f"   free {gb(free)}", style="grey62")
         if s.shared_used is not None and s.shared_used > 64 << 20:
-            legend.append(f"   shared(RAM) {gb(s.shared_used)}", style="yellow")
+            tail.append(f"   shared(RAM) {gb(s.shared_used)}", style="yellow")
+        used_label = gb(s.vram_used) if s.vram_used is not None else "N/A"
+        used_text = f" {used_label} / {vram_total_label(s)}"
+        if tail.plain:
+            used_text = used_text.ljust(USED_LABEL_WIDTH)
+        width = max(min(self.size.width - 40 - len(tail.plain), 90), 20)
+        vram = Text("VRAM " if s.backend != "metal" or macos_memory_label(s) == "VRAM" else "GPU mem ")
+        vram.append_text(stacked_bar(parts, s.vram_total, width))
+        vram.append(used_text, style="bold")
+        vram.append_text(tail)
+        legend = Text("     ")
+        for k, v in order[:7]:
+            legend.append("■ ", style=KIND_STYLE.get(k, "white"))
+            legend.append(f"{k} {gb(v)}  ")
+        if other > 32 << 20:
+            legend.append("■ ", style="grey35")
+            legend.append(f"unattributed {gb(other)}  ")
         if scale < 1.0:
             legend.append("   [bar normalized; labels are raw]", style="grey62")
         if s.backend == "wsl":
