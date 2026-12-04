@@ -47,6 +47,9 @@ _APPLE_SOCS = {
     "t8112": "M2", "t6020": "M2 Pro", "t6021": "M2 Max", "t6022": "M2 Ultra",
 }
 SCAN_BUDGET = 0.05  # seconds per refresh for listing process fds (one-shot output: no limit)
+# Seconds per refresh for reading Asahi holders' /proc/<pid>/maps (one-shot output: no limit). Measured at 3.5 ms
+# for 6 holders on an M2; the budget only matters when many processes hold the GPU.
+MAPS_BUDGET = 0.02
 
 _SIZE_UNITS = {
     "": 1,
@@ -452,7 +455,11 @@ def _devicetree_max_clock(device: str) -> int | None:
             except OSError:
                 continue
             rates = []
-            for opp in os.scandir(child):
+            try:
+                opps = list(os.scandir(child))
+            except OSError:
+                return None
+            for opp in opps:
                 try:
                     with open(os.path.join(opp.path, "opp-hz"), "rb") as f:
                         raw = f.read()
@@ -1095,14 +1102,18 @@ class DrmCounters:
         self.status = ""  # what the last scan couldn't cover, for the UI and JSON; empty when it saw everything
         self.partial = False  # the last scan ran out of budget, so a DRM client's holders may not all be known
         self.scan_budget: float | None = SCAN_BUDGET
+        self.maps_budget: float | None = MAPS_BUDGET
+        # (pid, start time) -> (mapped bytes or None, read time): Asahi estimates kept for holders not re-read
+        self._mapped: dict[tuple[int, str], tuple[int | None, int]] = {}
 
     def start(self, selected: DrmCard | None = None) -> None:
         """Take the engine baseline over every process, like the WDDM counters do at startup."""
         if not self.ok:
             return
         budget, self.scan_budget = self.scan_budget, None
+        maps_budget, self.maps_budget = self.maps_budget, None
         self.sample()
-        self.scan_budget = budget
+        self.scan_budget, self.maps_budget = budget, maps_budget
         intel_cards = [c for c in self.cards if c.intel]
         selected_intel = [c for c in intel_cards if selected is None or c is selected]
         for card in selected_intel:
@@ -1342,6 +1353,39 @@ class DrmCounters:
         self._prev_cycles = current
         return rates
 
+    def _estimate_mapped(self, wanted: list[tuple[int, tuple[str, ...], ProcGpu]]) -> None:
+        """Stamp each Asahi holder's mapped-memory estimate, reading /proc/<pid>/maps within maps_budget.
+
+        Processes never read go first, then the longest unread; the first is always read so the rotation advances.
+        Past the budget a process keeps its last estimate if its pid still names the same process (start time).
+        One-shot output (maps_budget None) reads every holder."""
+        deadline = None if self.maps_budget is None else self._timer() + self.maps_budget
+        known = {pid: entry[0] for pid, entry in self._known.items()}
+        order = sorted(wanted, key=lambda w: self._mapped.get((w[0], known.get(w[0])), (None, -1))[1])
+        fresh: dict[tuple[int, str], tuple[int | None, int]] = {}
+        deferred = 0
+        for n, (pid, nodes, proc) in enumerate(order):
+            start = known.get(pid)
+            cache_key = (pid, start)
+            if n == 0 or deadline is None or self._timer() < deadline:
+                mapped = _mapped_bytes(self._proc, pid, nodes)
+                if start is not None:
+                    fresh[cache_key] = (mapped, self._clock())
+            elif start is not None and cache_key in self._mapped:
+                mapped = self._mapped[cache_key][0]
+                fresh[cache_key] = self._mapped[cache_key]
+                deferred += 1
+            else:
+                mapped = None  # never read and out of time: unknown this refresh, not 0
+                deferred += 1
+            # Nothing mapped says nothing about its buffers: no estimate, not 0 (rule 2).
+            proc.mapped_estimate = float(mapped) if mapped else None
+        self._mapped = fresh  # exited or reused pids drop out
+        if deferred:
+            note = (f"mapped-memory estimate not re-read for {deferred} processes this refresh "
+                    "(last estimate kept where there is one)")
+            self.status = "; ".join(filter(None, (self.status, note)))
+
     def sample(self) -> tuple[dict[int, dict[int, ProcGpu]], dict[int, AdapterGpu]]:
         by_pdev = {c.pdev: c.key for c in self.cards}
         by_key = {c.key: c for c in self.cards}
@@ -1375,6 +1419,7 @@ class DrmCounters:
 
         cycle_rates = self._cycle_rates(clients, now)
 
+        mapped_wanted: list[tuple[int, tuple[str, ...], ProcGpu]] = []
         for (key, pid), held in by_pid.items():
             # No commit counter in fdinfo, so Paged stays unavailable rather than 0. ROCm/HIP (a /dev/kfd holder)
             # submits compute through user-mode KFD queues the kernel doesn't time per process, so its engine load is
@@ -1424,9 +1469,7 @@ class DrmCounters:
                 reason = REASON_PARTIAL_SCAN
             proc.drm_reason = reason
             if no_fdinfo and complete:
-                mapped = _mapped_bytes(self._proc, pid, by_key[key].nodes)
-                # Nothing mapped says nothing about its buffers: no estimate, not 0 (rule 2).
-                proc.mapped_estimate = float(mapped) if mapped else None
+                mapped_wanted.append((pid, by_key[key].nodes, proc))
             if reason:
                 proc.attributed = False
                 proc.available -= {"dedicated", "shared"}
@@ -1467,6 +1510,7 @@ class DrmCounters:
                 proc.engines[engine] = pct
             procs[key][pid] = proc
 
+        self._estimate_mapped(mapped_wanted)
         for client_key, value in self._prev.items():  # keep baselines of clients a deferred scan missed, briefly
             if client_key not in current and client_key[0] not in platform_pdevs and now - value[1] < _PRUNE_NS:
                 current[client_key] = value

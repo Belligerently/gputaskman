@@ -2480,6 +2480,55 @@ class AsahiTests(unittest.TestCase):
         self.assertEqual(drm._smc_gpu_sensors(str(hwmon)), (None, None))  # unexported: unknown, never system power
         self.assertEqual(drm._smc_gpu_sensors(str(self.root / "missing")), (None, None))
 
+    def test_mapped_reads_are_budgeted_and_cached_per_process(self):
+        from gputaskman.pdh import ProcGpu
+
+        now = [0.0]
+        sizes = {10: 4 * MiB, 20: 8 * MiB, 30: 0}
+        reads = []
+
+        def read(_proc, pid, _nodes):
+            reads.append(pid)
+            now[0] += 0.015  # each maps read costs 15 ms of the 20 ms budget
+            return sizes[pid]
+
+        clock = Clock()
+        counters = drm.DrmCounters([], proc=str(self.proc), clock=clock, timer=lambda: now[0])
+        self.assertEqual(counters.maps_budget, drm.MAPS_BUDGET)
+        counters._known = {pid: (str(pid * 10), [], False, True) for pid in (10, 20, 30)}
+
+        def refresh():
+            rows = {pid: ProcGpu() for pid in (10, 20, 30)}
+            counters.status = ""
+            with patch.object(drm, "_mapped_bytes", side_effect=read):
+                counters._estimate_mapped([(pid, ("renderD128",), rows[pid]) for pid in rows])
+            return {pid: row.mapped_estimate for pid, row in rows.items()}
+
+        self.assertEqual(refresh(), {10: 4 * MiB, 20: 8 * MiB, 30: None})  # 30 never read: unknown, not 0
+        self.assertEqual(reads, [10, 20])
+        self.assertIn("not re-read for 1 processes", counters.status)
+
+        reads.clear()
+        clock.t = 5
+        sizes.update({10: 6 * MiB, 20: 2 * MiB})
+        # The unread process goes first, then the longest unread; 20 keeps its last estimate.
+        self.assertEqual(refresh(), {10: 6 * MiB, 20: 8 * MiB, 30: None})  # 30 mapped nothing: still no estimate
+        self.assertEqual(reads, [30, 10])
+
+        reads.clear()
+        counters.maps_budget = 0
+        counters._known[10] = ("777", [], False, True)  # pid reused by a new process
+        counters._known[20] = ("888", [], False, True)
+        estimates = refresh()
+        self.assertEqual(len(reads), 1)  # the first is always read so the rotation advances
+        stale = ({10, 20} - set(reads)).pop()
+        self.assertIsNone(estimates[stale])  # a reused pid never inherits the old process's estimate
+
+        reads.clear()
+        counters.maps_budget = None  # one-shot output reads every holder
+        refresh()
+        self.assertEqual(sorted(reads), [10, 20, 30])
+
     def test_platform_output_leaves_out_fields_that_do_not_apply(self):
         from gputaskman.collector import Snapshot
         from gputaskman.report import to_text
