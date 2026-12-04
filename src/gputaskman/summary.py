@@ -58,7 +58,8 @@ def load(path: str) -> tuple[list[dict], int]:
     with open(path, "rb") as f:
         raw = f.read()
     # Windows PowerShell 5.1 redirects (`>`) as UTF-16; record itself and other shells write UTF-8.
-    text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig", "replace")
+    encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    text = raw.decode(encoding, errors="replace")
     samples, skipped = [], 0
     for line in text.splitlines():
         if not line.strip():
