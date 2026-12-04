@@ -925,6 +925,18 @@ class MemoryTests(unittest.TestCase):
         lines = "\n".join(line.plain for line in GpuTaskManager().render_device(s).renderables)
         self.assertNotIn("free ", lines)
 
+    def test_free_and_shared_line_up_across_gpus_with_different_legends(self):
+        # The legend length varies per GPU; free and shared(RAM) still start in the same column (#159).
+        busy, quiet = snapshot(), snapshot()
+        quiet.vram_used = 9 * GiB
+        quiet.procs = quiet.procs[:1]
+        columns = []
+        for s in (busy, quiet):
+            vram = next(line.plain for line in GpuTaskManager().render_device(s).renderables
+                        if line.plain.startswith("VRAM "))
+            columns.append((vram.index("free "), vram.index("shared(RAM) ")))
+        self.assertEqual(columns[0], columns[1])
+
     def test_best_vram_keeps_measured_and_inferred_zero_distinct_from_unknown(self):
         gpu = ProcGpu(dedicated=0, inferred=8 * GiB)
         self.assertEqual(gpu.shown_vram, 0)
