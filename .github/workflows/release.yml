@@ -64,6 +64,78 @@ jobs:
             dist/*.zip.sha256
           if-no-files-found: error
 
+  sign-windows:
+    name: Sign Windows executables
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.6"
+          python-version: "3.13"
+      - run: uv sync --locked --group release
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: windows-*-portable
+          merge-multiple: true
+          path: unsigned
+      - name: Extract bundles
+        id: extract
+        shell: pwsh
+        run: |
+          $exes = foreach ($zip in Get-ChildItem unsigned\*.zip) {
+            $dest = Join-Path $env:GITHUB_WORKSPACE "staging\$($zip.BaseName)"
+            Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
+            $exe = Join-Path $dest "$($zip.BaseName)\gputaskman.exe"
+            if (-not (Test-Path -LiteralPath $exe)) { throw "Missing $exe" }
+            $exe
+          }
+          if (@($exes).Count -ne 2) { throw "Expected x64 and ARM64 bundles, found $(@($exes).Count)" }
+          "files=$($exes -join ',')" >> $env:GITHUB_OUTPUT
+      - name: Sign gputaskman.exe with Azure Trusted Signing
+        uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82  # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://wus2.codesigning.azure.net/
+          signing-account-name: hanselman
+          certificate-profile-name: WindowsEdgeLight
+          files: ${{ steps.extract.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify signatures and repackage
+        shell: pwsh
+        run: |
+          foreach ($dir in Get-ChildItem staging -Directory) {
+            $bundle = Join-Path $dir.FullName $dir.Name
+            $exe = Join-Path $bundle gputaskman.exe
+            $signature = Get-AuthenticodeSignature -LiteralPath $exe
+            if ($signature.Status -ne "Valid") { throw "$exe signature is $($signature.Status)" }
+            Write-Host "$($dir.Name): signed by $($signature.SignerCertificate.Subject)"
+            $arch = ($dir.Name -split "-")[-1]
+            uv run --locked --group release python tools\build_portable.py --arch $arch --repack $bundle --output signed
+            if ($LASTEXITCODE -ne 0) { throw "Repackaging $($dir.Name) failed" }
+          }
+          if ((Get-ChildItem signed\*.zip).Count -ne (Get-ChildItem unsigned\*.zip).Count) { throw "Missing signed archives" }
+      - name: Smoke-test the signed x64 executable
+        shell: pwsh
+        run: |
+          $portable = Join-Path $env:RUNNER_TEMP "signed app"
+          Expand-Archive -LiteralPath (Get-Item signed\*-windows-x64.zip).FullName -DestinationPath $portable
+          $exe = (Get-ChildItem $portable -Filter gputaskman.exe -Recurse).FullName
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { throw "Signed executable smoke test failed" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-signed-portable
+          path: |
+            signed/*.zip
+            signed/*.zip.sha256
+          if-no-files-found: error
+
   build-linux:
     name: Linux ${{ matrix.arch }}
     # Built on the oldest supported Ubuntu: the frozen binary needs the build machine's glibc (2.35) or newer.
@@ -150,14 +222,18 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: [build, build-linux]
+    needs: [sign-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: "*-portable"
+          name: windows-signed-portable
+          path: release-assets
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "linux-*-portable"
           merge-multiple: true
           path: release-assets
       - name: Publish all platforms together
